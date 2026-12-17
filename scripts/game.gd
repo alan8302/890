@@ -2,13 +2,13 @@ extends Node2D
 
 const PlayerScript = preload("res://scripts/player.gd")
 const EnemyScript = preload("res://scripts/enemy.gd")
-const BulletScript = preload("res://scripts/bullet.gd")
 
 var peers: Array[int] = []
 var wave: int = 1
 var enemies_remaining: int = 0
 var spawn_timer: float = 0.0
 var hero_for_next_peer: int = 0
+var virtual_move: Vector2 = Vector2.ZERO
 
 @onready var lobby: Control = $UI/Lobby
 @onready var hud: Control = $UI/HUD
@@ -21,6 +21,59 @@ func _ready() -> void:
 	multiplayer.server_disconnected.connect(_disconnected)
 	multiplayer.peer_connected.connect(_peer_connected)
 	multiplayer.peer_disconnected.connect(_peer_disconnected)
+	_build_mobile_controls()
+
+func _build_mobile_controls() -> void:
+	if not (OS.has_feature("mobile") or DisplayServer.is_touchscreen_available()):
+		return
+	var canvas := CanvasLayer.new()
+	canvas.name = "MobileControls"
+	add_child(canvas)
+
+	var joystick := Control.new()
+	joystick.name = "Joystick"
+	joystick.position = Vector2(45, 520)
+	joystick.size = Vector2(180, 180)
+	joystick.mouse_filter = Control.MOUSE_FILTER_STOP
+	canvas.add_child(joystick)
+
+	var base := ColorRect.new()
+	base.position = Vector2(20, 20)
+	base.size = Vector2(140, 140)
+	base.color = Color(0.20, 0.24, 0.32, 0.70)
+	joystick.add_child(base)
+
+	var shoot := Button.new()
+	shoot.name = "Shoot"
+	shoot.text = "射擊"
+	shoot.position = Vector2(1080, 530)
+	shoot.size = Vector2(150, 150)
+	canvas.add_child(shoot)
+
+	var skill := Button.new()
+	skill.name = "Skill"
+	skill.text = "技能"
+	skill.position = Vector2(920, 560)
+	skill.size = Vector2(120, 120)
+	canvas.add_child(skill)
+
+	joystick.gui_input.connect(func(event: InputEvent):
+		if event is InputEventScreenTouch:
+			if event.pressed:
+				_update_virtual_move(event.position - joystick.position - Vector2(90, 90))
+			else:
+				virtual_move = Vector2.ZERO
+		elif event is InputEventScreenDrag:
+			_update_virtual_move(event.position - joystick.position - Vector2(90, 90)))
+	shoot.button_down.connect(func(): set_meta("shooting", true))
+	shoot.button_up.connect(func(): set_meta("shooting", false))
+	set_meta("shooting", false)
+	skill.pressed.connect(func(): set_meta("skill_pressed", true))
+
+func _update_virtual_move(offset: Vector2) -> void:
+	if offset.length() > 72.0:
+		offset = offset.normalized() * 72.0
+	virtual_move = offset / 72.0
 
 func host_game() -> void:
 	var peer := ENetMultiplayerPeer.new()
@@ -37,8 +90,7 @@ func host_game() -> void:
 func join_game() -> void:
 	var peer := ENetMultiplayerPeer.new()
 	var host: String = address.text.strip_edges()
-	if host.is_empty():
-		host = "127.0.0.1"
+	if host.is_empty(): host = "127.0.0.1"
 	if peer.create_client(host, 7777) != OK:
 		status.text = "無法連線"
 		return
@@ -48,7 +100,7 @@ func join_game() -> void:
 	status.text = "正在連線…"
 
 func _connected() -> void:
-	status.text = "已加入房間 · 選擇英雄"
+	status.text = "已加入房間"
 
 func _failed() -> void:
 	status.text = "連線失敗"
@@ -68,12 +120,10 @@ func _peer_connected(id: int) -> void:
 func _peer_disconnected(id: int) -> void:
 	peers.erase(id)
 	var player := get_node_or_null("Player_%d" % id)
-	if player:
-		player.queue_free()
+	if player: player.queue_free()
 
 func _spawn_player(id: int) -> void:
-	if get_node_or_null("Player_%d" % id):
-		return
+	if get_node_or_null("Player_%d" % id): return
 	var player := CharacterBody2D.new()
 	player.set_script(PlayerScript)
 	player.name = "Player_%d" % id
@@ -85,22 +135,19 @@ func _spawn_player(id: int) -> void:
 	add_child(player, true)
 
 func _start_wave() -> void:
-	if not multiplayer.is_server():
-		return
+	if not multiplayer.is_server(): return
 	enemies_remaining = 6 + wave * 3
 	spawn_timer = 0.0
 	status.text = "第 %d 波 · 剩餘 %d" % [wave, enemies_remaining]
 
 func _process(delta: float) -> void:
-	if not multiplayer.is_server():
-		return
+	if not multiplayer.is_server(): return
 	if enemies_remaining > 0:
 		spawn_timer -= delta
 		if spawn_timer <= 0.0:
 			spawn_timer = max(0.28, 1.0 - wave * 0.05)
 			_spawn_enemy()
 			enemies_remaining -= 1
-			status.text = "第 %d 波 · 剩餘 %d" % [wave, enemies_remaining]
 	elif get_tree().get_nodes_in_group("enemies").is_empty():
 		wave += 1
 		await get_tree().create_timer(3.0).timeout
@@ -113,18 +160,9 @@ func _spawn_enemy() -> void:
 	enemy.max_health = 55.0 + wave * 13.0
 	enemy.health = enemy.max_health
 	enemy.speed = 48.0 + wave * 3.5
-	var side := randi_range(0, 3)
-	match side:
-		0: enemy.position = Vector2(randf_range(20, 1260), -35)
-		1: enemy.position = Vector2(randf_range(20, 1260), 755)
-		2: enemy.position = Vector2(-35, randf_range(20, 700))
-		3: enemy.position = Vector2(1315, randf_range(20, 700))
+	match randi_range(0, 3):
+		0: enemy.position = Vector2(randf_range(20,1260), -35)
+		1: enemy.position = Vector2(randf_range(20,1260), 755)
+		2: enemy.position = Vector2(-35, randf_range(20,700))
+		3: enemy.position = Vector2(1315, randf_range(20,700))
 	add_child(enemy, true)
-
-func _unhandled_input(event: InputEvent) -> void:
-	if event.is_action_pressed("ui_cancel"):
-		if multiplayer.multiplayer_peer:
-			multiplayer.multiplayer_peer.close()
-		multiplayer.multiplayer_peer = null
-		lobby.show()
-		hud.hide()

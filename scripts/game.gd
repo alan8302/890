@@ -9,7 +9,6 @@ var peers: Array[int] = []
 var wave: int = 1
 var enemies_remaining: int = 0
 var spawn_timer: float = 0.0
-var hero_for_next_peer: int = 0
 var virtual_move: Vector2 = Vector2.ZERO
 var hero_menu: Node
 var game_hud: Control
@@ -25,7 +24,6 @@ func _ready() -> void:
 	multiplayer.server_disconnected.connect(_disconnected)
 	multiplayer.peer_connected.connect(_peer_connected)
 	multiplayer.peer_disconnected.connect(_peer_disconnected)
-	_build_mobile_controls()
 
 	game_hud = Control.new()
 	game_hud.set_script(HUDScript)
@@ -35,8 +33,9 @@ func _ready() -> void:
 
 	hero_menu = Node.new()
 	hero_menu.set_script(HeroMenuScript)
-	hero_menu.name = "HeroMenu"
+	hero_menu.name = "HeroMenuNode"
 	add_child(hero_menu)
+	_build_mobile_controls()
 
 func _build_mobile_controls() -> void:
 	if not (OS.has_feature("mobile") or DisplayServer.is_touchscreen_available()):
@@ -47,9 +46,8 @@ func _build_mobile_controls() -> void:
 
 	var joystick := Control.new()
 	joystick.name = "Joystick"
-	joystick.position = Vector2(45, 520)
+	joystick.position = Vector2(35, 500)
 	joystick.size = Vector2(180, 180)
-	joystick.mouse_filter = Control.MOUSE_FILTER_STOP
 	canvas.add_child(joystick)
 
 	var base := ColorRect.new()
@@ -59,14 +57,12 @@ func _build_mobile_controls() -> void:
 	joystick.add_child(base)
 
 	var shoot := Button.new()
-	shoot.name = "Shoot"
 	shoot.text = "射擊"
 	shoot.position = Vector2(1080, 530)
 	shoot.size = Vector2(150, 150)
 	canvas.add_child(shoot)
 
 	var skill := Button.new()
-	skill.name = "Skill"
 	skill.text = "技能"
 	skill.position = Vector2(920, 560)
 	skill.size = Vector2(120, 120)
@@ -74,13 +70,17 @@ func _build_mobile_controls() -> void:
 
 	joystick.gui_input.connect(func(event: InputEvent):
 		if event is InputEventScreenTouch:
-			virtual_move = event.position - joystick.position - Vector2(90, 90) if event.pressed else Vector2.ZERO
+			if event.pressed:
+				_update_virtual_move(event.position - joystick.position - Vector2(90, 90))
+			else:
+				virtual_move = Vector2.ZERO
 		elif event is InputEventScreenDrag:
 			_update_virtual_move(event.position - joystick.position - Vector2(90, 90)))
 	shoot.button_down.connect(func(): set_meta("shooting", true))
 	shoot.button_up.connect(func(): set_meta("shooting", false))
-	set_meta("shooting", false)
 	skill.pressed.connect(func(): set_meta("skill_pressed", true))
+	set_meta("shooting", false)
+	set_meta("skill_pressed", false)
 
 func _update_virtual_move(offset: Vector2) -> void:
 	if offset.length() > 72.0:
@@ -102,7 +102,7 @@ func host_game() -> void:
 
 func join_game() -> void:
 	var peer := ENetMultiplayerPeer.new()
-	var host: String = address.text.strip_edges()
+	var host := address.text.strip_edges()
 	if host.is_empty(): host = "127.0.0.1"
 	if peer.create_client(host, 7777) != OK:
 		status.text = "無法連線"
@@ -113,7 +113,8 @@ func join_game() -> void:
 	status.text = "正在連線…"
 
 func _show_hero_menu() -> void:
-	hero_menu.build_hero_menu($UI/HUD, self)
+	if hero_menu:
+		hero_menu.build_hero_menu($UI/HUD, self)
 
 func _connected() -> void:
 	status.text = "已加入房間"
@@ -131,16 +132,16 @@ func _disconnected() -> void:
 
 func _peer_connected(id: int) -> void:
 	if multiplayer.is_server():
-		peers.append(id)
+		if not peers.has(id): peers.append(id)
 		_spawn_player(id)
 
 func _peer_disconnected(id: int) -> void:
 	peers.erase(id)
 	var player_name := "Player_%d" % id
 	var player := get_node_or_null(player_name)
-	if player: player.queue_free()
-	if game_hud.has_method("remove_player"):
-		game_hud.remove_player(player_name)
+	if player:
+		player.queue_free()
+	game_hud.remove_player(player_name)
 
 func _spawn_player(id: int) -> void:
 	if get_node_or_null("Player_%d" % id): return
@@ -148,9 +149,8 @@ func _spawn_player(id: int) -> void:
 	player.set_script(PlayerScript)
 	player.name = "Player_%d" % id
 	player.owner_peer_id = id
-	player.hero_index = hero_menu.get_selected(id) if hero_menu else hero_for_next_peer % 6
-	hero_for_next_peer += 1
-	player.position = $Map/SpawnA.position + Vector2(peers.size() * 35, (peers.size() % 2) * 28)
+	player.hero_index = hero_menu.get_selected(id) if hero_menu else peers.size() % 6
+	player.position = $Map/SpawnA.position + Vector2(peers.size() * 35, peers.size() % 2 * 28)
 	player.set_multiplayer_authority(id)
 	add_child(player, true)
 	game_hud.call_deferred("add_player", player)
@@ -159,8 +159,9 @@ func _start_wave() -> void:
 	if not multiplayer.is_server(): return
 	enemies_remaining = 6 + wave * 3
 	spawn_timer = 0.0
-	status.text = "第 %d 波 · 剩餘 %d" % [wave, enemies_remaining]
-	game_hud.set_status(status.text)
+	var text := "第 %d 波 · 剩餘 %d" % [wave, enemies_remaining]
+	status.text = text
+	game_hud.set_status(text)
 
 func _process(delta: float) -> void:
 	if not multiplayer.is_server(): return
@@ -172,7 +173,6 @@ func _process(delta: float) -> void:
 			enemies_remaining -= 1
 	elif get_tree().get_nodes_in_group("enemies").is_empty():
 		wave += 1
-		await get_tree().create_timer(3.0).timeout
 		_start_wave()
 
 func _spawn_enemy() -> void:
@@ -188,3 +188,11 @@ func _spawn_enemy() -> void:
 		2: enemy.position = Vector2(-35, randf_range(20,700))
 		3: enemy.position = Vector2(1315, randf_range(20,700))
 	add_child(enemy, true)
+
+func _unhandled_input(event: InputEvent) -> void:
+	if event.is_action_pressed("ui_cancel"):
+		if multiplayer.multiplayer_peer:
+			multiplayer.multiplayer_peer.close()
+		multiplayer.multiplayer_peer = null
+		lobby.show()
+		hud.hide()

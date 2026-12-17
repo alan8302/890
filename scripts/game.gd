@@ -2,6 +2,8 @@ extends Node2D
 
 const PlayerScript = preload("res://scripts/player.gd")
 const EnemyScript = preload("res://scripts/enemy.gd")
+const HeroMenuScript = preload("res://scripts/hero_menu.gd")
+const HUDScript = preload("res://scripts/hud.gd")
 
 var peers: Array[int] = []
 var wave: int = 1
@@ -9,6 +11,8 @@ var enemies_remaining: int = 0
 var spawn_timer: float = 0.0
 var hero_for_next_peer: int = 0
 var virtual_move: Vector2 = Vector2.ZERO
+var hero_menu: Node
+var game_hud: Control
 
 @onready var lobby: Control = $UI/Lobby
 @onready var hud: Control = $UI/HUD
@@ -22,6 +26,17 @@ func _ready() -> void:
 	multiplayer.peer_connected.connect(_peer_connected)
 	multiplayer.peer_disconnected.connect(_peer_disconnected)
 	_build_mobile_controls()
+
+	game_hud = Control.new()
+	game_hud.set_script(HUDScript)
+	game_hud.name = "GameHUD"
+	game_hud.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	$UI.add_child(game_hud)
+
+	hero_menu = Node.new()
+	hero_menu.set_script(HeroMenuScript)
+	hero_menu.name = "HeroMenu"
+	add_child(hero_menu)
 
 func _build_mobile_controls() -> void:
 	if not (OS.has_feature("mobile") or DisplayServer.is_touchscreen_available()):
@@ -59,10 +74,7 @@ func _build_mobile_controls() -> void:
 
 	joystick.gui_input.connect(func(event: InputEvent):
 		if event is InputEventScreenTouch:
-			if event.pressed:
-				_update_virtual_move(event.position - joystick.position - Vector2(90, 90))
-			else:
-				virtual_move = Vector2.ZERO
+			virtual_move = event.position - joystick.position - Vector2(90, 90) if event.pressed else Vector2.ZERO
 		elif event is InputEventScreenDrag:
 			_update_virtual_move(event.position - joystick.position - Vector2(90, 90)))
 	shoot.button_down.connect(func(): set_meta("shooting", true))
@@ -84,6 +96,7 @@ func host_game() -> void:
 	peers = [1]
 	lobby.hide()
 	hud.show()
+	_show_hero_menu()
 	_spawn_player(1)
 	_start_wave()
 
@@ -99,8 +112,12 @@ func join_game() -> void:
 	hud.show()
 	status.text = "正在連線…"
 
+func _show_hero_menu() -> void:
+	hero_menu.build_hero_menu($UI/HUD, self)
+
 func _connected() -> void:
 	status.text = "已加入房間"
+	_show_hero_menu()
 
 func _failed() -> void:
 	status.text = "連線失敗"
@@ -119,8 +136,11 @@ func _peer_connected(id: int) -> void:
 
 func _peer_disconnected(id: int) -> void:
 	peers.erase(id)
-	var player := get_node_or_null("Player_%d" % id)
+	var player_name := "Player_%d" % id
+	var player := get_node_or_null(player_name)
 	if player: player.queue_free()
+	if game_hud.has_method("remove_player"):
+		game_hud.remove_player(player_name)
 
 func _spawn_player(id: int) -> void:
 	if get_node_or_null("Player_%d" % id): return
@@ -128,17 +148,19 @@ func _spawn_player(id: int) -> void:
 	player.set_script(PlayerScript)
 	player.name = "Player_%d" % id
 	player.owner_peer_id = id
-	player.hero_index = hero_for_next_peer % 6
+	player.hero_index = hero_menu.get_selected(id) if hero_menu else hero_for_next_peer % 6
 	hero_for_next_peer += 1
 	player.position = $Map/SpawnA.position + Vector2(peers.size() * 35, (peers.size() % 2) * 28)
 	player.set_multiplayer_authority(id)
 	add_child(player, true)
+	game_hud.call_deferred("add_player", player)
 
 func _start_wave() -> void:
 	if not multiplayer.is_server(): return
 	enemies_remaining = 6 + wave * 3
 	spawn_timer = 0.0
 	status.text = "第 %d 波 · 剩餘 %d" % [wave, enemies_remaining]
+	game_hud.set_status(status.text)
 
 func _process(delta: float) -> void:
 	if not multiplayer.is_server(): return
